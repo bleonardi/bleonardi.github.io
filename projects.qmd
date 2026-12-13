@@ -31,6 +31,22 @@ This Space wraps the model in a Gradio interface so non-technical users can uplo
 ## Interactive Tools
 
 ::: {.project-card}
+### [Sanborn Fire Insurance Maps: Cincinnati, Newport, Bellevue, Dayton](https://bleonardi.github.io/Sanborn_Urban_Core/)
+
+**Interactive overlay of 1890s–1950 Sanborn maps on a modern basemap, with hand-georeferenced Northern Kentucky sheets**
+
+Sanborn fire-insurance sheets record every building, its footprint, material, and use. This map overlays them on a modern street map so postwar loss (I-75, Queensgate, the Basin, I-471 through Newport's East Row) is visible block by block. Cincinnati sheets (1891, 1904, 1922, 1934, 1950) come from OldInsuranceMaps.net and the Library of Congress. The Kentucky side had no georeferenced maps: I placed 70 University of Kentucky scans of Newport, Bellevue, and Dayton (1909/10) myself, fitting each sheet to Census TIGER streets by name and to the Ohio River bank, with sheet-to-sheet checks.
+
+**Caveats:** some sheets are approximate (placed from the key map only, especially the eastern hill sheets where street names have vanished), Covington and the 1950 Kentucky sets are not yet included.
+
+**Stack:** Python · OpenCV · Leaflet · TIGERweb · GitHub Pages · [Source](https://github.com/bleonardi/Sanborn_Urban_Core)
+
+::: {.tags}
+[Historical GIS]{.tag} [Georeferencing]{.tag} [Urban History]{.tag} [Leaflet]{.tag} [Python]{.tag}
+:::
+:::
+
+::: {.project-card}
 ### [OKI Region Clustering Analysis Dashboard](https://benedictleonardi.shinyapps.io/clustering_analysis_dashboard/)
 
 **Interactive TAZ-level cluster explorer with AI-generated cluster descriptions**
