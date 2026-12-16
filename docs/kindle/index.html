@@ -1,0 +1,173 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Send to Kindle (test)</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Lato:wght@400;700&family=Source+Serif+4:wght@400;600;700&display=swap">
+<style>
+  /* Mirrors assets/custom.scss */
+  :root { --text:#1a1a1a; --text2:#4a4a4a; --muted:#888; --border:#e8e8e8; --bg2:#f7f7f7; --accent:#2c3e50; --accent-hover:#1a252f; }
+  body { margin:0; background:#fff; color:var(--text); font:15px/1.7 "Lato","Helvetica Neue",Arial,sans-serif; -webkit-font-smoothing:antialiased; }
+  nav { border-bottom:1px solid var(--border); padding:.8rem 16px; display:flex; flex-wrap:wrap; gap:.3rem 1.2rem; align-items:baseline; }
+  nav a { color:var(--text2); font-size:.8125rem; letter-spacing:.03em; text-decoration:none; }
+  nav a.brand { font:700 1.05rem "Source Serif 4",Georgia,serif; color:var(--text); margin-right:auto; }
+  main { max-width:38rem; margin:0 auto; padding:24px 16px 48px; }
+  h1,h2 { font-family:"Source Serif 4",Georgia,serif; letter-spacing:-.01em; line-height:1.3; }
+  h1 { font-size:1.85rem; border-bottom:2px solid var(--border); padding-bottom:.5rem; margin:0 0 1.6rem; }
+  h2 { font-size:1.25rem; font-weight:600; margin:2.2rem 0 .9rem; }
+  a { color:var(--accent); } a:hover { color:var(--accent-hover); }
+  button { font:600 .875rem "Lato",sans-serif; letter-spacing:.03em; color:var(--accent); background:#fff; border:1px solid var(--accent); border-radius:4px; padding:.7rem 1.2rem; cursor:pointer; }
+  button:hover:enabled { background:var(--accent); color:#fff; }
+  button:disabled { color:var(--muted); border-color:var(--border); cursor:default; }
+  textarea { width:100%; box-sizing:border-box; height:7rem; font:12px/1.5 monospace; background:var(--bg2); border:1px solid var(--border); border-radius:4px; padding:1rem; }
+  blockquote { margin:0; padding-left:1rem; border-left:2px solid var(--border); color:var(--text2); overflow-wrap:anywhere; }
+  li { margin:4px 0; }
+  #result[hidden], #setup[hidden] { display:none; }
+</style>
+</head>
+<body>
+<nav><a class="brand" href="../index.html">Benedict Leonardi</a><a href="../index.html">About</a><a href="../research.html">Research</a><a href="../projects.html">Projects</a><a href="../cv.html">CV</a></nav>
+<main>
+<h1>Send to Kindle (test)</h1>
+
+<div id="setup">
+  <h2>Set up once</h2>
+  <ol>
+    <li>Tap <b>Copy bookmarklet</b>.</li>
+    <li>In Safari, bookmark this page and name it <b>Send to Kindle</b>.</li>
+    <li>Edit that bookmark, replace its address with what you copied, and save.</li>
+    <li>Open an article, then tap the bookmark.</li>
+  </ol>
+  <p><button id="copy">Copy bookmarklet</button> <span id="copied"></span></p>
+  <textarea id="code" readonly></textarea>
+</div>
+
+<p id="status"></p>
+
+<div id="result" hidden>
+  <h2 id="title"></h2>
+  <ul id="checks"></ul>
+  <p><button id="share" disabled>Share test EPUB</button></p>
+  <p id="shareMsg"></p>
+  <p>Ending of the captured text:</p>
+  <blockquote id="tail"></blockquote>
+</div>
+
+</main>
+
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+const here = location.origin + location.pathname;
+
+// Runs on the article page: opens this page, then hands it the live DOM once it says it is ready.
+const bookmarklet = 'javascript:(()=>{' +
+  'const U=' + JSON.stringify(here) + ',O=' + JSON.stringify(location.origin) + ';' +
+  'const w=window.open(U);if(!w){alert("Pop-up blocked");return}' +
+  'const f=e=>{if(e.source!==w||e.origin!==O||e.data!=="kc-ready")return;' +
+  'removeEventListener("message",f);' +
+  'w.postMessage({type:"kc-page",url:location.href,title:document.title,html:document.documentElement.outerHTML},O)};' +
+  'addEventListener("message",f)})()';
+$('code').value = bookmarklet;
+
+$('copy').onclick = async () => {
+  try { await navigator.clipboard.writeText(bookmarklet); $('copied').textContent = 'Copied.'; }
+  catch { $('code').select(); $('copied').textContent = 'Select all and copy the box below.'; }
+};
+
+// ---- minimal store-only zip ----
+const CRC = Array.from({length: 256}, (_, n) => {
+  for (let k = 0; k < 8; k++) n = n & 1 ? 0xEDB88320 ^ (n >>> 1) : n >>> 1;
+  return n >>> 0;
+});
+const crc32 = b => { let c = ~0; for (const x of b) c = CRC[(c ^ x) & 255] ^ (c >>> 8); return (~c) >>> 0; };
+function zip(files) {
+  const enc = new TextEncoder(), parts = [], central = [];
+  let offset = 0;
+  const rec = (size, fields) => {
+    const b = new Uint8Array(size), v = new DataView(b.buffer);
+    for (const [pos, len, val] of fields) len === 2 ? v.setUint16(pos, val, true) : v.setUint32(pos, val, true);
+    return b;
+  };
+  for (const [name, text] of files) {
+    const n = enc.encode(name), d = enc.encode(text), crc = crc32(d);
+    const local = rec(30, [[0,4,0x04034b50],[4,2,20],[6,2,0x800],[12,2,33],[14,4,crc],[18,4,d.length],[22,4,d.length],[26,2,n.length]]);
+    const cen = rec(46, [[0,4,0x02014b50],[4,2,20],[6,2,20],[8,2,0x800],[14,2,33],[16,4,crc],[20,4,d.length],[24,4,d.length],[28,2,n.length],[42,4,offset]]);
+    parts.push(local, n, d);
+    central.push(cen, n);
+    offset += 30 + n.length + d.length;
+  }
+  const size = central.reduce((s, b) => s + b.length, 0);
+  const end = rec(22, [[0,4,0x06054b50],[8,2,files.length],[10,2,files.length],[12,4,size],[16,4,offset]]);
+  return new Blob([...parts, ...central, end], {type: 'application/epub+zip'});
+}
+
+const xml = s => s.replace(/[^\u0009\u000A\u000D -퟿-�\u{10000}-\u{10FFFF}]/gu, '')
+  .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+
+function epub(title, author, paras) {
+  const x = '<?xml version="1.0" encoding="utf-8"?>\n';
+  const t = xml(title), id = 'urn:uuid:' + crypto.randomUUID();
+  return zip([
+    ['mimetype', 'application/epub+zip'],
+    ['META-INF/container.xml', x + '<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>'],
+    ['OEBPS/content.opf', x + '<package xmlns="http://www.idpf.org/2007/opf" version="2.0" unique-identifier="id"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:opf="http://www.idpf.org/2007/opf"><dc:identifier id="id">' + id + '</dc:identifier><dc:title>' + t + '</dc:title><dc:creator opf:role="aut">' + xml(author) + '</dc:creator><dc:language>en</dc:language></metadata><manifest><item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/><item id="c" href="c.xhtml" media-type="application/xhtml+xml"/></manifest><spine toc="ncx"><itemref idref="c"/></spine></package>'],
+    ['OEBPS/toc.ncx', x + '<ncx xmlns="http://www.daisy.org/z3986/2005/ncx/" version="2005-1"><head><meta name="dtb:uid" content="' + id + '"/></head><docTitle><text>' + t + '</text></docTitle><navMap><navPoint id="n1" playOrder="1"><navLabel><text>' + t + '</text></navLabel><content src="c.xhtml"/></navPoint></navMap></ncx>'],
+    ['OEBPS/c.xhtml', x + '<html xmlns="http://www.w3.org/1999/xhtml"><head><title>' + t + '</title></head><body><h1>' + t + '</h1>' + paras.map(p => '<p>' + xml(p) + '</p>').join('') + '</body></html>']
+  ]);
+}
+
+async function handle(page) {
+  // Parsed inertly: nothing from the captured page runs or is inserted into this document.
+  const doc = new DOMParser().parseFromString(page.html, 'text/html');
+  const meta = s => doc.querySelector(s)?.getAttribute('content') || '';
+  const title = meta('meta[property="og:title"]') || String(page.title) || 'Article';
+  const author = meta('meta[name="author"]') || 'Unknown';
+  const root = doc.querySelector('.available-content, article') || doc.body;
+  const paras = [...root.querySelectorAll('p, h2, h3, h4, li, pre')]
+    .filter(e => !e.parentElement.closest('p, li, pre'))
+    .map(e => e.textContent.trim()).filter(Boolean);
+  const text = paras.join('\n');
+  const images = [...root.querySelectorAll('img[src]')]
+    .map(i => { try { return new URL(i.getAttribute('src'), page.url); } catch { return null; } })
+    .filter(u => u && u.protocol === 'https:');
+
+  $('setup').hidden = true;
+  $('result').hidden = false;
+  $('status').textContent = 'Page received.';
+  $('title').textContent = title;
+  $('tail').textContent = text.slice(-300);
+  const check = label => { const li = document.createElement('li'); li.textContent = label; $('checks').append(li); return li; };
+  check('Author: ' + author);
+  check('Characters captured: ' + text.length);
+  check('Paywall block: ' + (doc.querySelector('.paywall') ? 'YES (preview only)' : 'not found'));
+  const imgLine = check('Images: checking...');
+
+  const name = (title.replace(/[\/\\:?*"<>|\u0000-\u001f]/g, '').trim() || 'Article') + '.epub';
+  const file = new File([epub(title, author, paras)], name, {type: 'application/epub+zip'});
+  const canShare = !!navigator.canShare?.({files: [file]});
+  $('share').disabled = !canShare;
+  if (!canShare) $('shareMsg').textContent = 'This browser cannot share an EPUB file.';
+  $('share').onclick = () => navigator.share({files: [file]})
+    .then(() => $('shareMsg').textContent = 'Shared.')
+    .catch(e => $('shareMsg').textContent = 'Share failed: ' + e.name + ' ' + e.message);
+
+  const tried = images.slice(0, 3);
+  const ok = (await Promise.all(tried.map(u => fetch(u, {referrerPolicy: 'no-referrer'}).then(r => r.ok, () => false)))).filter(Boolean).length;
+  imgLine.textContent = tried.length ? 'Images that can be copied: ' + ok + ' of ' + tried.length + ' tried (' + images.length + ' on page)' : 'Images: none found';
+}
+
+if (window.opener) {
+  $('status').textContent = 'Waiting for the article...';
+  addEventListener('message', function on(e) {
+    if (e.source !== window.opener || e.data?.type !== 'kc-page' || typeof e.data.html !== 'string') return;
+    removeEventListener('message', on);
+    handle(e.data).catch(err => $('status').textContent = 'Failed: ' + err.message);
+  });
+  window.opener.postMessage('kc-ready', '*');
+}
+</script>
+</body>
+</html>
