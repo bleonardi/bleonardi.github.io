@@ -2,7 +2,7 @@ project:
   type: website
   output-dir: docs
   resources:
-    - kindle/index.html
+    - kindle/**
 
 website:
   title: "Benedict Leonardi"

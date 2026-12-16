@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex">
-<title>Send to Kindle (test)</title>
+<title>Send to Kindle</title>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Lato:wght@400;700&family=Source+Serif+4:wght@400;600;700&display=swap">
 <style>
   /* Mirrors assets/custom.scss */
@@ -25,12 +25,19 @@
   blockquote { margin:0; padding-left:1rem; border-left:2px solid var(--border); color:var(--text2); overflow-wrap:anywhere; }
   li { margin:4px 0; }
   #result[hidden], #setup[hidden] { display:none; }
+  label { display:block; font-weight:700; margin-bottom:.8rem; }
+  input { display:block; width:100%; box-sizing:border-box; font:16px "Lato",sans-serif; padding:.5rem .6rem; border:1px solid var(--border); border-radius:4px; }
+  #choices { display:flex; flex-wrap:wrap; gap:8px; margin-bottom:12px; }
+  button[aria-pressed="true"] { background:var(--accent); color:#fff; }
+  #preview { width:200px; max-width:100%; border:1px solid var(--border); }
+  #warning { border-left:3px solid #b35c00; padding-left:1rem; }
+  #warning[hidden], #cropRow[hidden] { display:none; }
 </style>
 </head>
 <body>
 <nav><a class="brand" href="../index.html">Benedict Leonardi</a><a href="../index.html">About</a><a href="../research.html">Research</a><a href="../projects.html">Projects</a><a href="../cv.html">CV</a></nav>
 <main>
-<h1>Send to Kindle (test)</h1>
+<h1>Send to Kindle</h1>
 
 <div id="setup">
   <h2>Set up once</h2>
@@ -47,16 +54,23 @@
 <p id="status"></p>
 
 <div id="result" hidden>
-  <h2 id="title"></h2>
-  <ul id="checks"></ul>
-  <p><button id="share" disabled>Share test EPUB</button></p>
-  <p id="shareMsg"></p>
-  <p>Ending of the captured text:</p>
-  <blockquote id="tail"></blockquote>
+  <p id="warning" hidden><b>This looks like a paywalled preview.</b> Check that Safari is signed into the account with the subscription.</p>
+  <label>Title <input id="title" type="text"></label>
+  <label>Author <input id="author" type="text"></label>
+  <p id="stats"></p>
+  <h2>Cover</h2>
+  <div id="choices"></div>
+  <label id="cropRow">Adjust crop <input id="crop" type="range" min="0" max="100"></label>
+  <img id="preview" alt="Cover preview">
+  <p><button id="share" disabled>Share to Kindle</button> <span id="shareMsg"></span></p>
+  <h2>Captured text</h2>
+  <p>Starts:</p><blockquote id="head"></blockquote>
+  <p>Ends:</p><blockquote id="tail"></blockquote>
 </div>
-
 </main>
 
+<script src="https://cdn.jsdelivr.net/npm/@mozilla/readability@0.6.0/Readability.js" integrity="sha384-e+TY0H9ZOYdOLMJKCM3iXGmTbjVVh+PJ+GTEKuGjQY0+bsSOJohq+GWUAmhGjKOi" crossorigin="anonymous"></script>
+<script src="https://cdn.jsdelivr.net/npm/smartcrop@2.0.5/smartcrop.js" integrity="sha384-fmGdARkBhudeaINzLQk8ABdsdI3AK++OtxbPyiSEW7+QldWLexH87+KBnd6O+IET" crossorigin="anonymous"></script>
 <script>
 'use strict';
 const $ = id => document.getElementById(id);
@@ -91,8 +105,8 @@ function zip(files) {
     for (const [pos, len, val] of fields) len === 2 ? v.setUint16(pos, val, true) : v.setUint32(pos, val, true);
     return b;
   };
-  for (const [name, text] of files) {
-    const n = enc.encode(name), d = enc.encode(text), crc = crc32(d);
+  for (const [name, body] of files) {
+    const n = enc.encode(name), d = typeof body === 'string' ? enc.encode(body) : body, crc = crc32(d);
     const local = rec(30, [[0,4,0x04034b50],[4,2,20],[6,2,0x800],[12,2,33],[14,4,crc],[18,4,d.length],[22,4,d.length],[26,2,n.length]]);
     const cen = rec(46, [[0,4,0x02014b50],[4,2,20],[6,2,20],[8,2,0x800],[14,2,33],[16,4,crc],[20,4,d.length],[24,4,d.length],[28,2,n.length],[42,4,offset]]);
     parts.push(local, n, d);
@@ -104,59 +118,228 @@ function zip(files) {
   return new Blob([...parts, ...central, end], {type: 'application/epub+zip'});
 }
 
+// ---- EPUB ----
 const xml = s => s.replace(/[^\u0009\u000A\u000D -퟿-�\u{10000}-\u{10FFFF}]/gu, '')
   .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
-function epub(title, author, paras) {
+const KEEP = new Set('p h1 h2 h3 h4 h5 h6 ul ol li blockquote pre code em strong b i u s sup sub br hr a img figure figcaption table thead tbody tr th td div'.split(' '));
+
+// Rebuilds the article as XHTML from an allow-list, so the output is always well-formed.
+function toXhtml(node, images, base) {
+  if (node.nodeType === 3) return xml(node.nodeValue);
+  if (node.nodeType !== 1) return '';
+  const tag = node.localName;
+  if (['script', 'style', 'svg', 'iframe', 'form', 'button', 'input', 'select', 'noscript', 'template'].includes(tag)) return '';
+  const inner = () => [...node.childNodes].map(c => toXhtml(c, images, base)).join('');
+  if (tag === 'img') {
+    const file = images.get(absolute(node.getAttribute('src'), base));
+    return file ? '<img src="images/' + file + '" alt="' + xml(node.getAttribute('alt') || '') + '"/>' : '';
+  }
+  if (!KEEP.has(tag)) return inner();
+  if (tag === 'br' || tag === 'hr') return '<' + tag + '/>';
+  let attrs = '';
+  if (tag === 'a') {
+    const href = absolute(node.getAttribute('href'), base);
+    if (!/^https?:/.test(href)) return inner();
+    attrs = ' href="' + xml(href) + '"';
+  }
+  for (const a of ['colspan', 'rowspan']) if (/^\d+$/.test(node.getAttribute(a) || '')) attrs += ' ' + a + '="' + node.getAttribute(a) + '"';
+  return '<' + tag + attrs + '>' + inner() + '</' + tag + '>';
+}
+
+function absolute(url, base) {
+  if (!url) return '';
+  try { return new URL(url, base).href; } catch { return ''; }
+}
+
+const fileAs = name => { const w = name.trim().split(/\s+/); return w.length > 1 ? w.pop() + ', ' + w.join(' ') : name; };
+
+function epub({title, author, body, images, cover}) {
   const x = '<?xml version="1.0" encoding="utf-8"?>\n';
   const t = xml(title), id = 'urn:uuid:' + crypto.randomUUID();
+  const item = (i, href, type) => '<item id="' + i + '" href="' + href + '" media-type="' + type + '"/>';
   return zip([
     ['mimetype', 'application/epub+zip'],
     ['META-INF/container.xml', x + '<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>'],
-    ['OEBPS/content.opf', x + '<package xmlns="http://www.idpf.org/2007/opf" version="2.0" unique-identifier="id"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:opf="http://www.idpf.org/2007/opf"><dc:identifier id="id">' + id + '</dc:identifier><dc:title>' + t + '</dc:title><dc:creator opf:role="aut">' + xml(author) + '</dc:creator><dc:language>en</dc:language></metadata><manifest><item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/><item id="c" href="c.xhtml" media-type="application/xhtml+xml"/></manifest><spine toc="ncx"><itemref idref="c"/></spine></package>'],
+    ['OEBPS/content.opf', x + '<package xmlns="http://www.idpf.org/2007/opf" version="2.0" unique-identifier="id"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:opf="http://www.idpf.org/2007/opf">' +
+      '<dc:identifier id="id">' + id + '</dc:identifier><dc:title>' + t + '</dc:title>' +
+      (author ? '<dc:creator opf:role="aut" opf:file-as="' + xml(fileAs(author)) + '">' + xml(author) + '</dc:creator>' : '') +
+      '<dc:language>en</dc:language><meta name="cover" content="cover-image"/></metadata><manifest>' +
+      item('ncx', 'toc.ncx', 'application/x-dtbncx+xml') + item('c', 'c.xhtml', 'application/xhtml+xml') + item('cover-image', 'cover.jpg', 'image/jpeg') +
+      images.map((im, i) => item('img' + i, 'images/' + im.name, 'image/jpeg')).join('') +
+      '</manifest><spine toc="ncx"><itemref idref="c"/></spine></package>'],
     ['OEBPS/toc.ncx', x + '<ncx xmlns="http://www.daisy.org/z3986/2005/ncx/" version="2005-1"><head><meta name="dtb:uid" content="' + id + '"/></head><docTitle><text>' + t + '</text></docTitle><navMap><navPoint id="n1" playOrder="1"><navLabel><text>' + t + '</text></navLabel><content src="c.xhtml"/></navPoint></navMap></ncx>'],
-    ['OEBPS/c.xhtml', x + '<html xmlns="http://www.w3.org/1999/xhtml"><head><title>' + t + '</title></head><body><h1>' + t + '</h1>' + paras.map(p => '<p>' + xml(p) + '</p>').join('') + '</body></html>']
+    ['OEBPS/c.xhtml', x + '<html xmlns="http://www.w3.org/1999/xhtml"><head><title>' + t + '</title></head><body><h1>' + t + '</h1>' + (author ? '<p><em>' + xml(author) + '</em></p>' : '') + body + '</body></html>'],
+    ['OEBPS/cover.jpg', cover],
+    ...images.map(im => ['OEBPS/images/' + im.name, im.data])
   ]);
 }
+
+// ---- images and cover ----
+const jpeg = canvas => new Promise((ok, no) => canvas.toBlob(b => b ? ok(b) : no(new Error('image encoding failed')), 'image/jpeg', 0.8));
+const canvasOf = (w, h) => Object.assign(document.createElement('canvas'), {width: w, height: h});
+
+async function loadImage(url) {
+  try {
+    const stop = new AbortController(), timer = setTimeout(() => stop.abort(), 10000);
+    const r = await fetch(url, {referrerPolicy: 'no-referrer', credentials: 'omit', signal: stop.signal});
+    if (!r.ok) return null;
+    const blob = await r.blob();
+    clearTimeout(timer);
+    if (blob.size < 15000 || blob.size > 15e6) return null;
+    const bmp = await createImageBitmap(blob);
+    if (Math.min(bmp.width, bmp.height) < 300) return null;
+    const scale = Math.min(1, 1860 / bmp.width);
+    const c = canvasOf(Math.round(bmp.width * scale), Math.round(bmp.height * scale));
+    const g = c.getContext('2d');
+    g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height);
+    g.drawImage(bmp, 0, 0, c.width, c.height);
+    return {blob: await jpeg(c), bitmap: bmp};
+  } catch { return null; }
+}
+
+function wrap(g, text, width) {
+  const lines = [];
+  let line = '';
+  for (const word of text.split(/\s+/)) {
+    const next = line ? line + ' ' + word : word;
+    if (line && g.measureText(next).width > width) { lines.push(line); line = word; } else line = next;
+  }
+  return lines.concat(line);
+}
+
+// Where the crop sits (0 = left/top, 1 = right/bottom), chosen by the most eye-catching region.
+async function smartPosition(bitmap) {
+  try {
+    const {topCrop: c} = await smartcrop.crop(bitmap, {width: 1860, height: 2480});
+    const freeX = bitmap.width - c.width, freeY = bitmap.height - c.height;
+    const pos = freeX > freeY ? c.x / freeX : freeY > 0 ? c.y / freeY : 0.5;
+    return Math.min(1, Math.max(0, pos));
+  } catch { return 0.5; }
+}
+
+async function makeCover(bitmap, title, author, pos = 0.5) {
+  const W = 1860, H = 2480, c = canvasOf(W, H), g = c.getContext('2d');
+  g.fillStyle = '#000'; g.fillRect(0, 0, W, H);
+  if (bitmap) {
+    const s = Math.max(W / bitmap.width, H / bitmap.height);
+    g.drawImage(bitmap, (W - bitmap.width * s) * pos, (H - bitmap.height * s) * pos, bitmap.width * s, bitmap.height * s);
+    const px = g.getImageData(0, 0, W, H), d = px.data;
+    for (let i = 0; i < d.length; i += 4) d[i] = d[i+1] = d[i+2] = d[i] * 0.299 + d[i+1] * 0.587 + d[i+2] * 0.114;
+    g.putImageData(px, 0, 0);
+    for (const [from, to] of [[0, H], [H, 0]]) {
+      const fade = g.createLinearGradient(0, from, 0, to);
+      fade.addColorStop(0, 'rgba(0,0,0,0.86)'); fade.addColorStop(1, 'rgba(0,0,0,0)');
+      g.fillStyle = fade; g.fillRect(0, 0, W, H);
+    }
+  }
+  g.fillStyle = '#fff'; g.textAlign = 'center'; g.textBaseline = 'top';
+  g.font = '144px Libertinus, Georgia, serif';
+  wrap(g, title, W - 160).slice(0, 7).forEach((l, i) => g.fillText(l, W / 2, 120 + i * 170, W - 160));
+  g.font = '64px Libertinus, Georgia, serif';
+  g.fillText(author, W / 2, H - 200, W - 160);
+  return jpeg(c);
+}
+
+// ---- article ----
+const MARKERS = ['this post is for paid subscribers', 'this post is for paying subscribers', 'subscribe to continue reading',
+  'upgrade to paid to continue', 'keep reading with a 7-day free trial', 'this post is for subscribers'];
+
+const fontReady = new FontFace('Libertinus', 'url(LibertinusSerif-Regular.ttf)').load()
+  .then(f => document.fonts.add(f), () => {});
 
 async function handle(page) {
   // Parsed inertly: nothing from the captured page runs or is inserted into this document.
   const doc = new DOMParser().parseFromString(page.html, 'text/html');
-  const meta = s => doc.querySelector(s)?.getAttribute('content') || '';
-  const title = meta('meta[property="og:title"]') || String(page.title) || 'Article';
-  const author = meta('meta[name="author"]') || 'Unknown';
-  const root = doc.querySelector('.available-content, article') || doc.body;
-  const paras = [...root.querySelectorAll('p, h2, h3, h4, li, pre')]
-    .filter(e => !e.parentElement.closest('p, li, pre'))
-    .map(e => e.textContent.trim()).filter(Boolean);
-  const text = paras.join('\n');
-  const images = [...root.querySelectorAll('img[src]')]
-    .map(i => { try { return new URL(i.getAttribute('src'), page.url); } catch { return null; } })
-    .filter(u => u && u.protocol === 'https:');
+  doc.querySelectorAll('base').forEach(b => b.remove());
+  doc.head.prepend(Object.assign(doc.createElement('base'), {href: page.url}));
+  const meta = s => doc.querySelector(s)?.getAttribute('content')?.trim() || '';
+
+  const paywalled = !!doc.querySelector('.paywall') || MARKERS.some(m => (doc.body.textContent || '').toLowerCase().includes(m));
+  const ogImage = absolute(meta('meta[property="og:image"]'), page.url);
+  let title = meta('meta[property="og:title"]') || doc.querySelector('h1')?.textContent.trim() || String(page.title);
+  title = title.replace(/^(.{10,}?)\s+[|–—-]\s+[^|–—-]*$/, '$1').replace(/^(.{10,}?)\s+\|\s+.*$/, '$1').trim() || 'Untitled';
+  const metaAuthor = meta('meta[name="author"]');
+  const bylineEl = doc.querySelector('[rel="author"], [itemprop="author"], .byline, .author')?.textContent.trim() || '';
+
+  const article = new Readability(doc.cloneNode(true), {charThreshold: 200}).parse();
+  if (!article) throw new Error('No article found on this page.');
+  const root = new DOMParser().parseFromString(article.content, 'text/html').body;
+  const author = (metaAuthor || article.byline || (bylineEl.length < 80 ? bylineEl : '')).replace(/^by\s+/i, '').trim();
+  const text = root.textContent.replace(/\s+/g, ' ').trim();
 
   $('setup').hidden = true;
+  $('status').textContent = 'Getting images...';
+
+  const urls = [...new Set([...root.querySelectorAll('img[src]')].map(i => absolute(i.getAttribute('src'), page.url)).filter(u => /^(https?:|data:)/.test(u)))].slice(0, 12);
+  const loaded = await Promise.all(urls.map(loadImage));
+  const map = new Map(), images = [], pictures = [];
+  loaded.forEach((im, i) => {
+    if (!im) return;
+    const name = 'img_' + images.length + '.jpg';
+    map.set(urls[i], name);
+    images.push({name, blob: im.blob});
+    pictures.push(im.bitmap);
+  });
+  for (const im of images) im.data = new Uint8Array(await im.blob.arrayBuffer());
+  if (/^https?:/.test(ogImage) && !map.has(ogImage)) {
+    const extra = await loadImage(ogImage);
+    if (extra) pictures.unshift(extra.bitmap);
+  }
+  await fontReady;
+  const positions = await Promise.all(pictures.map(smartPosition));
+
+  const body = [...root.childNodes].map(n => toXhtml(n, map, page.url)).join('');
+  let choice = pictures.length ? 0 : -1, job = 0, file = null, previewUrl = '';
+
+  async function build() {
+    const mine = ++job;
+    file = null; $('share').disabled = true; $('shareMsg').textContent = 'Preparing...';
+    const t = $('title').value.trim() || 'Untitled', a = $('author').value.trim();
+    const coverBlob = await makeCover(pictures[choice], t, a, positions[choice]);
+    const cover = new Uint8Array(await coverBlob.arrayBuffer());
+    if (mine !== job) return;
+    const name = (t.replace(/[\/\\:?*"<>|\u0000-\u001f]/g, '').trim().slice(0, 120) || 'Article') + '.epub';
+    file = new File([epub({title: t, author: a, body, images, cover})], name, {type: 'application/epub+zip'});
+    URL.revokeObjectURL(previewUrl);
+    $('preview').src = previewUrl = URL.createObjectURL(coverBlob);
+    const can = !!navigator.canShare?.({files: [file]});
+    $('share').disabled = !can;
+    $('shareMsg').textContent = can ? '' : 'This browser cannot share an EPUB file.';
+  }
+  const rebuild = () => build().catch(e => $('shareMsg').textContent = 'Failed: ' + e.message);
+  const showCrop = () => {
+    $('cropRow').hidden = choice < 0;
+    if (choice >= 0) $('crop').value = Math.round(positions[choice] * 100);
+  };
+  $('crop').onchange = () => { positions[choice] = $('crop').value / 100; rebuild(); };
+  showCrop();
+
   $('result').hidden = false;
-  $('status').textContent = 'Page received.';
-  $('title').textContent = title;
+  $('status').textContent = '';
+  $('warning').hidden = !paywalled;
+  $('title').value = title;
+  $('author').value = author;
+  $('stats').textContent = text.length + ' characters, ' + images.length + ' of ' + urls.length + ' images included.';
+  $('head').textContent = text.slice(0, 200);
   $('tail').textContent = text.slice(-300);
-  const check = label => { const li = document.createElement('li'); li.textContent = label; $('checks').append(li); return li; };
-  check('Author: ' + author);
-  check('Characters captured: ' + text.length);
-  check('Paywall block: ' + (doc.querySelector('.paywall') ? 'YES (preview only)' : 'not found'));
-  const imgLine = check('Images: checking...');
-
-  const name = (title.replace(/[\/\\:?*"<>|\u0000-\u001f]/g, '').trim() || 'Article') + '.epub';
-  const file = new File([epub(title, author, paras)], name, {type: 'application/epub+zip'});
-  const canShare = !!navigator.canShare?.({files: [file]});
-  $('share').disabled = !canShare;
-  if (!canShare) $('shareMsg').textContent = 'This browser cannot share an EPUB file.';
-  $('share').onclick = () => navigator.share({files: [file]})
+  $('choices').replaceChildren(...[...pictures.map((_, i) => ['Image ' + (i + 1), i]), ['Black', -1]].map(([label, i]) => {
+    const b = Object.assign(document.createElement('button'), {textContent: label});
+    b.setAttribute('aria-pressed', i === choice);
+    b.onclick = () => {
+      choice = i;
+      for (const o of $('choices').children) o.setAttribute('aria-pressed', o === b);
+      showCrop();
+      rebuild();
+    };
+    return b;
+  }));
+  $('title').onchange = $('author').onchange = rebuild;
+  // The file is built ahead of the tap: iOS only opens the share sheet directly from a tap.
+  $('share').onclick = () => file && navigator.share({files: [file]})
     .then(() => $('shareMsg').textContent = 'Shared.')
-    .catch(e => $('shareMsg').textContent = 'Share failed: ' + e.name + ' ' + e.message);
-
-  const tried = images.slice(0, 3);
-  const ok = (await Promise.all(tried.map(u => fetch(u, {referrerPolicy: 'no-referrer'}).then(r => r.ok, () => false)))).filter(Boolean).length;
-  imgLine.textContent = tried.length ? 'Images that can be copied: ' + ok + ' of ' + tried.length + ' tried (' + images.length + ' on page)' : 'Images: none found';
+    .catch(e => { if (e.name !== 'AbortError') $('shareMsg').textContent = 'Share failed: ' + e.message; });
+  await build();
 }
 
 if (window.opener) {
