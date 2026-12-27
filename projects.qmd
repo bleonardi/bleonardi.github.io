@@ -31,6 +31,20 @@ This Space wraps the model in a Gradio interface so non-technical users can uplo
 ## Interactive Tools
 
 ::: {.project-card}
+### [Cincinnati House-Number Gradient](https://bleonardi.github.io/cincy-address-gradient/)
+
+**Pan and zoom the metro with every address colored by its house number**
+
+Some 487,000 addresses in Hamilton, Kenton, Campbell, and Boone counties, re-colored to whatever is in view. Street grids show up as smooth gradients; seams and curvilinear subdivisions break them. Within 500 m squares, position predicts house number about as well 20 km out as downtown (median R² near 0.8), and worse beyond that.
+
+**Stack:** Python · deck.gl · CAGIS and Kentucky 911 address points · [Source](https://github.com/bleonardi/cincy-address-gradient)
+
+::: {.tags}
+[Spatial]{.tag} [Visualization]{.tag} [Urban Form]{.tag} [deck.gl]{.tag}
+:::
+:::
+
+::: {.project-card}
 ### [Sanborn Fire Insurance Maps: Cincinnati, Newport, Bellevue, Dayton](https://bleonardi.github.io/Sanborn_Urban_Core/)
 
 **Interactive overlay of 1890s–1950 Sanborn maps on a modern basemap, with hand-georeferenced Northern Kentucky sheets**
